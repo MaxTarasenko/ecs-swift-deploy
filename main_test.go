@@ -164,12 +164,12 @@ func TestDeployEventualConsistencyAndSuccess(t *testing.T) {
 }
 
 func TestDeployRejectsBeforeMutation(t *testing.T) {
-	for _, mode := range []string{"in-progress", "same-revision", "zero-desired", "unsupported"} {
+	for _, mode := range []string{"failed", "same-revision", "zero-desired", "unsupported"} {
 		t.Run(mode, func(t *testing.T) {
 			s := fixture("old", oldTD)
 			switch mode {
-			case "in-progress":
-				s.Deployments[0].RolloutState = types.DeploymentRolloutStateInProgress
+			case "failed":
+				s.Deployments[0].RolloutState = types.DeploymentRolloutStateFailed
 			case "same-revision":
 				s = fixture("old", newTD)
 			case "zero-desired":
@@ -244,5 +244,30 @@ func TestArgumentValidation(t *testing.T) {
 		if _, err := parseArgs(args, io.Discard); err == nil {
 			t.Fatalf("accepted %v", args)
 		}
+	}
+}
+
+func TestDeployWaitsForPreviousDeployment(t *testing.T) {
+	busy := fixture("old", oldTD)
+	busy.Deployments[0].RolloutState = types.DeploymentRolloutStateInProgress
+	old, new := fixture("old", oldTD), fixture("new", newTD)
+	f := &fakeECS{snapshots: []*types.Service{busy, busy, old, old, new}, update: new}
+	var stderr bytes.Buffer
+	if err := deploy(context.Background(), f, testOptions(), io.Discard, &stderr); err != nil || f.updates != 1 {
+		t.Fatalf("err=%v updates=%d", err, f.updates)
+	}
+	if !strings.Contains(stderr.String(), "Waiting for deployment old") {
+		t.Fatalf("no wait message: %s", stderr.String())
+	}
+}
+
+func TestDeployGivesUpWaitingAtDeadline(t *testing.T) {
+	busy := fixture("old", oldTD)
+	busy.Deployments[0].RolloutState = types.DeploymentRolloutStateInProgress
+	f := &fakeECS{snapshots: []*types.Service{busy}}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := deploy(ctx, f, testOptions(), io.Discard, io.Discard); err == nil || f.updates != 0 {
+		t.Fatalf("err=%v updates=%d", err, f.updates)
 	}
 }

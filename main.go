@@ -117,6 +117,19 @@ func validateService(s *types.Service) error {
 	return nil
 }
 
+// otherActive reports a deployment besides p that is rolling out or still has tasks.
+func otherActive(s *types.Service, p *types.Deployment) bool {
+	for _, d := range s.Deployments {
+		if aws.ToString(d.Id) == aws.ToString(p.Id) {
+			continue
+		}
+		if string(d.RolloutState) == "IN_PROGRESS" || d.RunningCount > 0 || d.PendingCount > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func primary(s *types.Service) (*types.Deployment, error) {
 	var found *types.Deployment
 	for i := range s.Deployments {
@@ -247,12 +260,30 @@ func deploy(ctx context.Context, api ecsAPI, o options, stdout, stderr io.Writer
 	if err = validateService(before); err != nil {
 		return err
 	}
-	p, err := primary(before)
-	if err != nil {
-		return err
-	}
-	if string(p.RolloutState) != "COMPLETED" {
-		return errors.New("existing primary deployment is not COMPLETED; resolve it before starting another")
+	// A deployment that reported early success may still be draining: wait for it instead of failing.
+	var p *types.Deployment
+	for {
+		if p, err = primary(before); err != nil {
+			return err
+		}
+		state := string(p.RolloutState)
+		if state != "IN_PROGRESS" && state != "COMPLETED" {
+			return fmt.Errorf("existing primary deployment is %s; resolve it before starting another", state)
+		}
+		if state == "COMPLETED" && !otherActive(before, p) {
+			break
+		}
+		fmt.Fprintf(stderr, "Waiting for deployment %s (%s) to finish before starting a new one\n", aws.ToString(p.Id), state)
+		if err = pause(ctx, o.interval); err != nil {
+			return fmt.Errorf("previous deployment did not finish: %w", err)
+		}
+		if before, err = describe(ctx, api, o); err != nil {
+			return err
+		}
+		last = before
+		if err = validateService(before); err != nil {
+			return err
+		}
 	}
 	oldIDs := make(map[string]bool)
 	for _, d := range before.Deployments {

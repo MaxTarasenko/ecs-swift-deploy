@@ -155,7 +155,7 @@ Timeout or interrupt only stops waiting; the ECS deployment keeps going.
 
 - Only the ECS deployment controller with `ROLLING`, `REPLICA` services and `desiredCount > 0`.
 - No CodeDeploy, blue/green, `EXTERNAL`, `DAEMON` or Classic ELB.
-- The previous deployment must be `COMPLETED` before starting a new one.
+- A previous deployment still `IN_PROGRESS` (for example one this action reported successful while ECS drained its old tasks) is waited for within `--timeout`, polling every `--interval`; a `FAILED` one stops the run before any write.
 - Not a lock: use a CI `concurrency` group per service.
 - Any stopped task of the new deployment counts as a failure, including Spot interruptions and scale-in.
 
